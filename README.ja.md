@@ -1,105 +1,45 @@
-rcp
-===
-remote copy
+# rcp
 
-![screenshot](./screenshot.png)
+TCP 接続 1 回につき 1 ファイルを転送します。対話端末でバッファ付き転送を行うと、読み書きの速度とバッファの使用量が表示されます。
 
+![転送ダッシュボード](./screenshot.png)
 
+[リリースページ](https://github.com/masahide/rcp/releases)から実行ファイルを取得できます。ソースアーカイブを展開してビルドする場合は、Go 1.27.5 以降で `go build -buildvcs=false .` を実行します。
 
-概要
-----
+## ファイルを転送する
 
-tcpによるファイル転送用のコマンド
+受信側で実行します。
 
-
-特徴
-----
-
-- ファイル読み書きと転送処理の間にバッファを用いてファイルを転送する
-- 読み書き速度と転送速度を毎秒モニタリングしSparkline chartで表示する
-- ダミーデータ送信やダミー受信機能でネットワークおよびストレージ性能を計測可能
-
-
-ダウンロード
------------
-
-[リリースページ](https://github.com/masahide/rcp/releases) からプラットフォームにあった物を選んでダウンロード
-
-
-使い方概要
----------
-
-主な手順は以下の2つの手順で行う
-
-- 受信側で任意のポート番号listenする
-- 送信側で受信先のポート番号にdialする
-
-
-Listenモードの使用方法
----------------------
-
-```
-Usage:
-  rcp listen [flags]
-
-Flags:
-  -h、--help         listenのヘルプ
-  -l、--listenAddr   リッスンアドレス（デフォルトは「0.0.0.0:1987」）
-  -o、--output       出力ファイル名
-
-Global Flags:
-      --bufSize      バッファサイズ（デフォルト 10485760）
-      --maxBufNum    バッファーの最大数（デフォルト100）
-      --dummyInput   文字列ダミー入力モードのデータサイズを指定（例：100MB、4K、10g）
-      --dummyOutput  ダミー出力モード
+```sh
+rcp listen -l :1987 -o received.bin
 ```
 
+送信側では、例の IP アドレスを受信側のアドレスに置き換えて実行します。
 
-Sendモードの使用方法
--------------------
-
-```
-Usage:
-  rcp send [flags]
-
-Flags:
-  -d、--dialAddr    文字列ダイヤルアドレス（例：198.51.100.1:1987）
-  -h、--help        ヘルプ
-  -i、--input       string入力ファイル名
-
-Global Flags:
-      --bufSize      バッファサイズ（デフォルト 10485760）
-      --maxBufNum    バッファーの最大数（デフォルト100）
-      --dummyInput   文字列ダミー入力モードのデータサイズを指定（例：100MB、4K、10g）
-      --dummyOutput  ダミー出力モード
+```sh
+rcp send -d 192.0.2.1:1987 -i source.bin
 ```
 
+受信側は 1 回の接続で終了します。転送は認証や暗号化のない TCP 通信なので、信頼できるネットワークで使用してください。
 
+## 転送速度を測る
 
-使用例
------
+受信データを破棄し、送信側から 100 MiB のゼロデータを送ります。
 
-### 受信側(IP:10.10.10.10)で1987ポートでlistenして送信する場合
-
-- 受信側でTCP `1987` port で listen
-
-```bash
-$ rcp listen -l :1987 -o save_filename
+```sh
+rcp listen -l :1987 --dummyOutput
+rcp send -d 192.0.2.1:1987 --dummyInput 100MB
 ```
 
-- 送信から `10.10.10.10:1987` へファイル送信
+`--dummyInput` には正のバイト数を指定します。K、M、G、T、P は 1024 の累乗で、末尾の B は省略できます。バッファは `--bufSize` と `--maxBufNum` で調整できます。読み書きを並行させない場合は `-s`（`--singlThread`）を指定します。全オプションは `rcp send --help` または `rcp listen --help` で確認できます。
 
-```bash
-$ rcp send -d 10.10.10.10:1987 -i input_filename
+## 設定ファイル
+
+`--config path.yaml` で設定ファイルを指定できます。既定は `$HOME/.rcp.yaml` です。設定キーには長い形式のフラグ名を使います。
+
+```yaml
+bufSize: 1048576
+maxBufNum: 8
 ```
 
-### ダミーデータ送信 -> 受信ダミーデータを捨てる
-
-- 受信側
-```
-$ rcp listen -l :1987 --dummyOutput
-```
-- 送信側
-```bash
-$ rcp send -d 10.10.10.10:1987 -i input_filename
-```
+設定はコマンドラインのフラグ、`RCP_` で始まる環境変数（例は `RCP_BUFSIZE`）、設定ファイルの順に優先されます。

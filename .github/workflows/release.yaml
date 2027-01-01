@@ -1,36 +1,48 @@
-on: release
-name: Build release package
+name: Build release packages
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
 jobs:
-  linux-amd64:
-    name: linux-amd64
+  release:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        target: [linux, darwin, windows]
     steps:
-    - uses: actions/checkout@v2
-    - name: build,gzip and release
-      uses: masahide/golang-release-action@master
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        GOARCH: amd64
-        GOOS: linux
-  darwin-amd64:
-    name: darwin-amd64
-    runs-on: ubuntu-latest
-    steps:
-    - uses: actions/checkout@v2
-    - name: build,gzip and release
-      uses: masahide/golang-release-action@master
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        GOARCH: amd64
-        GOOS: darwin
-  windows-amd64:
-    name: windows-amd64
-    runs-on: ubuntu-latest
-    steps:
-    - uses: actions/checkout@v2
-    - name: build,gzip and release
-      uses: masahide/golang-release-action@master
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        GOARCH: amd64
-        GOOS: windows
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Package and upload
+        env:
+          CGO_ENABLED: "0"
+          GOARCH: amd64
+          GOOS: ${{ matrix.target }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          mkdir -p dist
+          asset_tag=${RELEASE_TAG//\//-}
+          if [[ "$GOOS" == windows ]]; then
+            binary=rcp.exe
+            archive="rcp.exe-rcp_${asset_tag}_${GOOS}_${GOARCH}.zip"
+          else
+            binary=rcp
+            archive="rcp-rcp_${asset_tag}_${GOOS}_${GOARCH}.tar.gz"
+          fi
+
+          go build -mod=readonly -trimpath -o "dist/$binary" .
+          cd dist
+          if [[ "$GOOS" == windows ]]; then
+            zip "$archive" "$binary"
+          else
+            tar -czf "$archive" "$binary"
+          fi
+          sha256sum -- "$archive" > "$archive-checksum.txt"
+          gh release upload --repo "$GITHUB_REPOSITORY" -- "$RELEASE_TAG" "$archive" "$archive-checksum.txt"

@@ -10,11 +10,7 @@ import (
 	"github.com/gizak/termui/v3/widgets"
 )
 
-const (
-	chanSize = 10
-)
-
-// UIIface ui interface
+// UIIface allows the dashboard to use an alternative terminal implementation.
 type UIIface interface {
 	Init() error
 	Close()
@@ -23,25 +19,7 @@ type UIIface interface {
 	PollEvents() <-chan ui.Event
 }
 
-type tui struct{}
-
-func (t *tui) Init() error                    { return ui.Init() }
-func (t *tui) Close()                         { ui.Close() }
-func (t *tui) TerminalDimensions() (int, int) { return ui.TerminalDimensions() }
-func (t *tui) Render(items ...ui.Drawable)    { ui.Render(items...) }
-func (t *tui) PollEvents() <-chan ui.Event    { return ui.PollEvents() }
-
-/*
-type dummyui struct{}
-
-func (t *dummyui) Init() error                    { return nil }
-func (t *dummyui) Close()                         {}
-func (t *dummyui) TerminalDimensions() (int, int) { return 10, 10 }
-func (t *dummyui) Render(items ...ui.Drawable)    {}
-func (t *dummyui) PollEvents() <-chan ui.Event    { return make(chan ui.Event) }
-*/
-
-// SpeedDashboard status dash board
+// SpeedDashboard displays transfer metrics and keeps the latest summary.
 type SpeedDashboard struct {
 	UIIface
 	InputName    string
@@ -60,7 +38,7 @@ type SpeedDashboard struct {
 	Ch chan Metrics
 }
 
-//Metrics progres metrics
+// Metrics records progress, transfer rates, and bytes waiting to be written.
 type Metrics struct {
 	Size             uint64
 	AvgByteSec       uint64
@@ -73,119 +51,136 @@ type Metrics struct {
 }
 
 func (s *SpeedDashboard) updateTitle() {
-	s.Progress.Title = fmt.Sprintf("Progress:[%s / %s Byte], Average speed:[%syte/sec]",
-		humanize.Comma(int64(s.Size)), humanize.Comma(s.TotalSize), humanize.Bytes(s.AvgByteSec))
-	s.Input.Title = fmt.Sprintf("Input [%s] %syte/sec (max: %syte/sec)",
-		s.InputName, humanize.Bytes(s.InputByteSec), humanize.Bytes(s.InputMaxByteSec))
-	s.Output.Title = fmt.Sprintf("Output [%s] %syte/sec (max: %syte/sec)",
-		s.OutputName, humanize.Bytes(s.OutputByteSec), humanize.Bytes(s.OutputMaxByteSec))
-	s.Buffer.Title = fmt.Sprintf("Buffer used: %syte (max: %syte)",
-		humanize.Bytes(s.BufferUsed), humanize.Bytes(s.BufferMaxUsed))
-}
-
-func percent(total int64, curr uint64) int {
-	if total == 0 {
-		return 0
+	progress := humanize.Comma(int64(s.Size)) + " bytes"
+	if s.TotalSize > 0 {
+		progress = fmt.Sprintf("%s / %s bytes", humanize.Comma(int64(s.Size)), humanize.Comma(s.TotalSize))
 	}
-	return int(float64(curr) / float64(total) * 100)
+	s.Progress.Title = fmt.Sprintf("Progress: %s, average: %s/s", progress, humanize.Bytes(s.AvgByteSec))
+	s.Input.Title = fmt.Sprintf("Input [%s]: %s/s (max: %s/s)",
+		s.InputName, humanize.Bytes(s.InputByteSec), humanize.Bytes(s.InputMaxByteSec))
+	s.Output.Title = fmt.Sprintf("Output [%s]: %s/s (max: %s/s)",
+		s.OutputName, humanize.Bytes(s.OutputByteSec), humanize.Bytes(s.OutputMaxByteSec))
+	s.Buffer.Title = fmt.Sprintf("Buffer used: %s (max: %s)",
+		humanize.Bytes(s.BufferUsed), humanize.Bytes(s.BufferMaxUsed))
+	s.Progress.Percent = 0
+	if s.TotalSize > 0 {
+		s.Progress.Percent = int(min(1, float64(s.Size)/float64(s.TotalSize)) * 100)
+	}
 }
 
-func (s *SpeedDashboard) updateData() {
-	s.Progress.Percent = percent(s.TotalSize, s.Size)
-	s.Buffer.Data = append(s.Buffer.Data, float64(s.BufferUsed))
-	s.Output.Data = append(s.Output.Data, float64(s.OutputByteSec))
-	s.Input.Data = append(s.Input.Data, float64(s.InputByteSec))
-}
-
-// NewSpeedDashboard create SpeedDashboard struct
+// NewSpeedDashboard constructs a dashboard with the default terminal UI.
 func NewSpeedDashboard() *SpeedDashboard {
-	tu := &tui{}
 	s := &SpeedDashboard{
-		UIIface:      tu,
+		UIIface:      &tui{},
 		ProgressSize: 3,
 		Title:        widgets.NewParagraph(),
 		Output:       widgets.NewSparkline(),
 		Input:        widgets.NewSparkline(),
 		Buffer:       widgets.NewSparkline(),
 		Progress:     widgets.NewGauge(),
-		Ch:           make(chan Metrics, chanSize),
+		Ch:           make(chan Metrics, 10),
 	}
-
-	s.Title.Text = "PRESS ctrl+[c] TO QUIT"
-	s.Title.TextStyle.Fg = ui.ColorWhite
+	s.Title.Text = "Press Ctrl+C to quit"
 	s.Title.Border = false
-
-	s.Progress.Percent = 0
 	s.Progress.BarColor = ui.ColorGreen
-	s.Progress.BorderStyle.Fg = ui.ColorWhite
 	s.Progress.TitleStyle.Fg = ui.ColorCyan
-
 	s.Input.LineColor = ui.ColorGreen
-	s.Input.Data = []float64{0}
-
 	s.Output.LineColor = ui.ColorRed
-	s.Output.Data = []float64{0}
-
+	s.Buffer.LineColor = ui.ColorYellow
 	s.Speeds = widgets.NewSparklineGroup(s.Input, s.Output)
 	s.Speeds.Title = "Speed"
-
-	s.Buffer.LineColor = ui.ColorYellow
-	s.Buffer.Data = []float64{0}
-
 	s.Buffers = widgets.NewSparklineGroup(s.Buffer)
 	s.Buffers.Title = "Buffer used"
 	return s
 }
 
-func (s *SpeedDashboard) resize() {
-	speedY := 1
-	tw, th := s.TerminalDimensions()
-	speedSize := (th - 1 - s.ProgressSize) / 3 * 2
-	bufferSize := (th - 1 - s.ProgressSize) / 3 * 1
-	bufferY := speedY + speedSize
-	progressY := bufferY + bufferSize
-	s.Title.SetRect(0, 0, 50, 1)
-	s.Progress.SetRect(0, progressY, tw, progressY+s.ProgressSize)
-	s.Speeds.SetRect(0, speedY, tw, speedY+speedSize)
-	s.Buffers.SetRect(0, bufferY, tw, bufferY+bufferSize)
-	s.Output.Data = resizeData(s.Output.Data, tw)
-	s.Input.Data = resizeData(s.Input.Data, tw)
-	s.Buffer.Data = resizeData(s.Buffer.Data, tw)
-}
-
-func resizeData(data []float64, tw int) []float64 {
-	s := len(data)
-	if s > tw-2 {
-		s -= tw - 2
-		return data[s:]
+func (s *SpeedDashboard) render() {
+	width, height := s.TerminalDimensions()
+	progressHeight := max(3, s.ProgressSize)
+	chartHeight := height - 1 - progressHeight
+	if width < 3 || chartHeight < 10 {
+		return
 	}
-	return data
+	bufferHeight := max(4, chartHeight/3)
+	bufferY := 1 + chartHeight - bufferHeight
+	progressY := 1 + chartHeight
+
+	s.Title.SetRect(0, 0, width, 1)
+	s.Speeds.SetRect(0, 1, width, bufferY)
+	s.Buffers.SetRect(0, bufferY, width, progressY)
+	s.Progress.SetRect(0, progressY, width, height)
+	s.Input.MaxHeight = (bufferY-3)/2 - 1
+	s.Output.MaxHeight = (bufferY-2)/2 - 1
+	s.Buffer.MaxHeight = bufferHeight - 3
+
+	addSample(s.Input, width-2, s.InputByteSec)
+	addSample(s.Output, width-2, s.OutputByteSec)
+	addSample(s.Buffer, width-2, s.BufferUsed)
+	s.updateTitle()
+	s.Render(s.Title, s.Progress, s.Speeds, s.Buffers)
 }
 
-// Run speed dashboard
+func addSample(line *widgets.Sparkline, limit int, value uint64) {
+	line.Data = append(line.Data, float64(value))
+	if len(line.Data) > limit {
+		line.Data = line.Data[len(line.Data)-limit:]
+	}
+}
+
+func (s *SpeedDashboard) start(ctx context.Context, cancelTransfer context.CancelFunc, stats *transferStats) func() {
+	ctx, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		// The transfer continues if a terminal is unavailable.
+		_ = s.run(ctx, stats, cancelTransfer)
+	}()
+	return func() {
+		stop()
+		<-done
+	}
+}
+
+// Run displays metrics from Ch until ctx expires or the user presses Ctrl+C.
 func (s *SpeedDashboard) Run(ctx context.Context) error {
+	return s.run(ctx, nil, func() {})
+}
+
+func (s *SpeedDashboard) run(ctx context.Context, stats *transferStats, onInterrupt func()) error {
+	if ctx.Err() != nil {
+		return nil
+	}
 	if err := s.Init(); err != nil {
 		return err
 	}
 	defer s.Close()
 
-	uiEvents := s.PollEvents()
+	metrics, events := s.Ch, s.PollEvents()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
 		select {
-		case s.Metrics = <-s.Ch:
-		case e := <-uiEvents:
-			if e.ID == "<C-c>" {
-				return nil
-			}
 		case <-ctx.Done():
 			return nil
+		case event, ok := <-events:
+			if !ok {
+				return nil
+			}
+			if event.ID == "<C-c>" {
+				onInterrupt()
+				return nil
+			}
+		case sample, ok := <-metrics:
+			if !ok {
+				metrics = nil
+				continue
+			}
+			s.Metrics = sample
 		case <-ticker.C:
-			s.updateData()
-			s.resize()
-			s.updateTitle()
-			s.Render(s.Title, s.Progress, s.Speeds, s.Buffers)
+			if stats != nil {
+				s.Metrics = stats.snapshot()
+			}
+			s.render()
 		}
 	}
 }

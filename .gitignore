@@ -3,6 +3,7 @@
 dummy
 out
 .DS_Store
-rcp
+/rcp
+/rcp.exe
 test
 log

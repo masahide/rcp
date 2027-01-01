@@ -1,55 +1,107 @@
 package rcp
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
+	"os"
 )
 
-type reciveStream struct {
-	ln   net.Listener
-	conn net.Conn
+func (r *Rcp) openReader(ctx context.Context) (io.ReadCloser, error) {
+	switch {
+	case r.DummyInput > 0:
+		r.InputName = "dummy input"
+		r.TotalSize = r.DummyInput
+		return io.NopCloser(&io.LimitedReader{R: zeroReader{}, N: r.DummyInput}), nil
+	case r.Input != "":
+		f, err := os.Open(r.Input)
+		if err != nil {
+			return nil, err
+		}
+		info, err := f.Stat()
+		if err != nil {
+			return nil, errors.Join(err, f.Close())
+		}
+		r.InputName = r.Input
+		r.TotalSize = info.Size()
+		return f, nil
+	default:
+		r.InputName = r.ListenAddr
+		return accept(ctx, r.ListenAddr)
+	}
 }
 
-func reciveStreamOpen(listen string) (*reciveStream, error) {
-	rs := &reciveStream{}
-	var err error
-	if rs.ln, err = net.Listen("tcp", listen); err != nil {
+func (r *Rcp) openWriter(ctx context.Context, reader io.ReadCloser) (io.WriteCloser, error) {
+	switch {
+	case r.DummyOutput:
+		r.OutputName = "dummy output"
+		return discardStream{}, nil
+	case r.Output != "":
+		r.OutputName = r.Output
+		if input, ok := reader.(*os.File); ok {
+			return createOutput(r.Output, input)
+		}
+		return os.Create(r.Output)
+	default:
+		r.OutputName = r.DialAddr
+		return (&net.Dialer{}).DialContext(ctx, "tcp", r.DialAddr)
+	}
+}
+
+func createOutput(path string, input *os.File) (*os.File, error) {
+	inputInfo, err := input.Stat()
+	if err != nil {
 		return nil, err
 	}
-	fmt.Printf("Listen: %s\n", listen)
-	if rs.conn, err = rs.ln.Accept(); err != nil {
+	output, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0o666)
+	if err != nil {
 		return nil, err
 	}
-	return rs, nil
-}
-func (rs *reciveStream) Read(b []byte) (n int, err error) { return rs.conn.Read(b) }
-func (rs *reciveStream) Close() error {
-	if err := rs.conn.Close(); err != nil {
-		return err
+	outputInfo, err := output.Stat()
+	if err == nil {
+		switch {
+		case os.SameFile(inputInfo, outputInfo):
+			err = errors.New("input and output refer to the same file")
+		case outputInfo.Mode().IsRegular():
+			err = output.Truncate(0)
+		}
 	}
-	return rs.ln.Close()
-}
-
-type dummyStream struct {
-	size int64
-	c    int64
-}
-
-func openDummyRead(size int64) *dummyStream { return &dummyStream{size: size} }
-
-func (d *dummyStream) Read(b []byte) (n int, err error) {
-	n = len(b)
-	if int(d.size-d.c) < n {
-		n = int(d.size - d.c)
-		err = io.EOF
+	if err != nil {
+		return nil, errors.Join(err, output.Close())
 	}
-	copy(b, make([]byte, n))
-	d.c += int64(n)
-	return
+	return output, nil
 }
-func (d *dummyStream) Close() error { return nil }
 
-func openDummyWrite() *dummyStream { return &dummyStream{} }
+func accept(ctx context.Context, address string) (net.Conn, error) {
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", address)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = listener.Close() }()
+	stop := context.AfterFunc(ctx, func() { _ = listener.Close() })
+	defer stop()
 
-func (d *dummyStream) Write(p []byte) (n int, err error) { return len(p), nil }
+	fmt.Printf("Listen: %s\n", listener.Addr())
+	conn, err := listener.Accept()
+	if ctx.Err() != nil {
+		if conn != nil {
+			_ = conn.Close()
+		}
+		return nil, ctx.Err()
+	}
+	return conn, err
+}
+
+type zeroReader struct{}
+
+func (zeroReader) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
+}
+
+type discardStream struct{}
+
+func (discardStream) Write(p []byte) (int, error) { return io.Discard.Write(p) }
+func (discardStream) Close() error                { return nil }
